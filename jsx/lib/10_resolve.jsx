@@ -184,8 +184,8 @@ L.layerOf = function (item) {
 /* ---------------------------------------------------------------- item resolution */
 
 L._allItems = function (doc) {
-    var out = [];
-    for (var i = 0; i < doc.pageItems.length; i++) out.push(doc.pageItems[i]);
+    var out = [], pins = L.commentsLayer(doc, false) !== null;
+    for (var i = 0; i < doc.pageItems.length; i++) if (!pins || !L.isPinItem(doc.pageItems[i])) out.push(doc.pageItems[i]);
     return out;
 };
 
@@ -261,7 +261,7 @@ L.items = function (refs, opts) {
         return out;
     }
     if (refs === "all") {
-        for (i = 0; i < doc.layers.length; i++) L._layerTopItems(doc.layers[i], out, true);
+        for (i = 0; i < doc.layers.length; i++) if (!L.isCommentsLayer(doc.layers[i])) L._layerTopItems(doc.layers[i], out, true);
         return out;
     }
     list = L.list(refs);

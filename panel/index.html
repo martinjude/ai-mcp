@@ -3,32 +3,217 @@
 <head>
   <meta charset="utf-8">
   <title>Illustrator MCP</title>
+  <link rel="stylesheet" href="vendor/xterm/xterm.css">
   <link rel="stylesheet" href="css/panel.css">
 </head>
 <body>
-  <header class="status" id="status">
-    <span class="dot" id="dot"></span>
+  <header class="top" id="status">
+    <div class="mascot m-off" id="mascot" title="Nib, your Illustrator agent's mood">
+      <svg viewBox="0 0 64 64" width="52" height="52" aria-hidden="true">
+        <defs>
+          <linearGradient id="nibGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#FFB13B"/>
+            <stop offset="1" stop-color="#FF5A00"/>
+          </linearGradient>
+        </defs>
+        <!-- plan: notepad with a scribble being drawn -->
+        <g class="acc pad">
+          <rect x="1" y="34" width="17" height="22" rx="2" fill="#FFF8EC" stroke="#3A1600" stroke-width="1.2"/>
+          <path class="scribble" d="M4 41 C 7 37, 10 45, 14 40 M4 47 L15 47 M4 51 L12 51" fill="none" stroke="#FF5A00" stroke-width="1.4" stroke-linecap="round"/>
+        </g>
+        <!-- draw: the bezier the nib is drawing -->
+        <g class="acc trail">
+          <path class="curve" d="M32 58 C 40 64, 50 46, 62 56" fill="none" stroke="#3A1600" stroke-width="1.4" stroke-linecap="round"/>
+          <g class="handles">
+            <line x1="50" y1="46" x2="62" y2="56" stroke="#2F80FF" stroke-width="0.8"/>
+            <circle cx="50" cy="46" r="1.6" fill="#2F80FF"/>
+            <rect x="60.5" y="54.5" width="3" height="3" fill="#fff" stroke="#2F80FF" stroke-width="0.8"/>
+          </g>
+        </g>
+        <g class="nib">
+          <path class="body" d="M19 9 Q32 1 45 9 L45 27 Q45 41 32 60 Q19 41 19 27 Z" fill="url(#nibGrad)" stroke="#3A1600" stroke-width="1.6" stroke-linejoin="round"/>
+          <line class="slit" x1="32" y1="37" x2="32" y2="58" stroke="#3A1600" stroke-width="1.4" stroke-linecap="round"/>
+          <circle class="hole" cx="32" cy="34" r="2.6" fill="#3A1600"/>
+          <g class="eyes">
+            <g class="eye eye-l"><ellipse cx="26.5" cy="18" rx="2.6" ry="3.2" fill="#2B0A00"/><circle cx="27.4" cy="16.8" r="0.9" fill="#fff"/></g>
+            <g class="eye eye-r"><ellipse cx="37.5" cy="18" rx="2.6" ry="3.2" fill="#2B0A00"/><circle cx="38.4" cy="16.8" r="0.9" fill="#fff"/></g>
+          </g>
+          <path class="lids" d="M23.5 18.5 Q26.5 20.5 29.5 18.5 M34.5 18.5 Q37.5 20.5 40.5 18.5" fill="none" stroke="#2B0A00" stroke-width="1.4" stroke-linecap="round"/>
+          <path class="mouth smile" d="M28 25 Q32 29 36 25" fill="none" stroke="#2B0A00" stroke-width="1.5" stroke-linecap="round"/>
+          <path class="mouth flat" d="M29 26.5 L35 26.5" fill="none" stroke="#2B0A00" stroke-width="1.5" stroke-linecap="round"/>
+          <ellipse class="mouth oh" cx="32" cy="26.5" rx="1.8" ry="2.2" fill="#2B0A00"/>
+          <path class="mouth grin" d="M27 24.5 Q32 31 37 24.5 Z" fill="#2B0A00"/>
+          <circle class="cheek" cx="22.5" cy="23" r="1.8" fill="#FF3D3D" opacity="0.35"/>
+          <circle class="cheek" cx="41.5" cy="23" r="1.8" fill="#FF3D3D" opacity="0.35"/>
+        </g>
+        <!-- think: thought bubble -->
+        <g class="acc bubble">
+          <circle cx="47" cy="12" r="1.3" fill="#fff" stroke="#3A1600" stroke-width="0.8"/>
+          <rect x="48" y="0.5" width="15" height="9" rx="4.5" fill="#fff" stroke="#3A1600" stroke-width="0.9"/>
+          <circle class="d1" cx="52" cy="5" r="1.1" fill="#3A1600"/>
+          <circle class="d2" cx="55.5" cy="5" r="1.1" fill="#3A1600"/>
+          <circle class="d3" cx="59" cy="5" r="1.1" fill="#3A1600"/>
+        </g>
+        <!-- look: magnifier -->
+        <g class="acc lens">
+          <circle cx="52" cy="26" r="6" fill="rgba(160,210,255,0.35)" stroke="#3A1600" stroke-width="1.6"/>
+          <line x1="56.5" y1="30.5" x2="61.5" y2="35.5" stroke="#3A1600" stroke-width="2.4" stroke-linecap="round"/>
+        </g>
+        <!-- alert -->
+        <g class="acc bang">
+          <circle cx="54" cy="9" r="7" fill="#FF3D3D" stroke="#3A1600" stroke-width="1"/>
+          <rect x="53" y="4" width="2" height="6" rx="1" fill="#fff"/>
+          <circle cx="54" cy="12.6" r="1.1" fill="#fff"/>
+        </g>
+        <!-- sleep -->
+        <g class="acc zzz" fill="#9AA4B2" font-family="Arial, sans-serif" font-weight="700">
+          <text class="z1" x="46" y="16" font-size="7">z</text>
+          <text class="z2" x="51" y="10" font-size="9">z</text>
+          <text class="z3" x="57" y="5" font-size="11">Z</text>
+        </g>
+        <!-- oops -->
+        <path class="acc sweat" d="M48 10 Q51 15 48 17 Q45 15 48 10 Z" fill="#6EC1FF" stroke="#2F6FA8" stroke-width="0.6"/>
+        <!-- happy: swatch confetti -->
+        <g class="acc confetti">
+          <rect class="c1" x="8" y="10" width="4" height="4" fill="#FF5A00"/>
+          <rect class="c2" x="50" y="6" width="4" height="4" fill="#2F80FF"/>
+          <rect class="c3" x="4" y="26" width="3.5" height="3.5" fill="#FFC400"/>
+          <rect class="c4" x="56" y="24" width="3.5" height="3.5" fill="#21C07A"/>
+          <rect class="c5" x="14" y="2" width="3" height="3" fill="#E040FB"/>
+          <rect class="c6" x="44" y="40" width="3" height="3" fill="#FF3D3D"/>
+        </g>
+      </svg>
+    </div>
     <div class="status-text">
-      <div class="title" id="title">Starting…</div>
+      <div class="title"><span class="dot" id="dot"></span><span id="title">Starting…</span></div>
+      <div class="activity" id="activity"></div>
       <div class="subtitle" id="subtitle"></div>
     </div>
   </header>
+  <div class="workbar" id="workbar"></div>
 
-  <div class="actions">
-    <button id="toggle" type="button">Stop</button>
-    <button id="test" type="button" title="Run a round trip through Illustrator's scripting engine">Test</button>
-    <button id="copy" type="button" title="Copy the command that registers this server with Claude Code">Copy setup</button>
+  <nav class="tabs" role="tablist">
+    <button class="tab-btn active" data-tab="studio" type="button">Studio</button>
+    <button class="tab-btn" data-tab="agent" type="button">Agent <span class="badge" id="agent-badge"></span></button>
+    <button class="tab-btn" data-tab="comments" type="button">Comments <span class="count" id="comments-count"></span></button>
+  </nav>
+
+  <main>
+    <!-- ============================================================ STUDIO -->
+    <section class="tab-page active" id="tab-studio">
+      <div class="card session">
+        <div class="card-head"><span>Session</span><span class="muted small" id="project-label"></span></div>
+        <div class="row">
+          <label class="field"><span>Agent</span><select id="assistant"></select></label>
+          <label class="field"><span>Permissions</span><select id="perm"></select></label>
+        </div>
+        <div class="hint" id="perm-help"></div>
+        <div class="folder" id="folder" title="Open in Finder"></div>
+        <div class="row">
+          <button class="primary grow" id="start-session" type="button">▶ Start in Agent tab</button>
+          <button id="open-terminal" type="button" title="Open the agent in Terminal instead">Terminal</button>
+        </div>
+        <ul class="sessions" id="sessions"></ul>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><span>Memory</span><span class="muted small">what the agent knows</span></div>
+        <div class="memory-grid">
+          <button id="open-brief" type="button"><b>Brief</b><small id="brief-sub">this project</small></button>
+          <button id="open-profile" type="button"><b>Artist profile</b><small>all projects</small></button>
+          <button id="open-skills" type="button"><b>Skills</b><small id="skills-sub">techniques</small></button>
+        </div>
+      </div>
+
+      <details class="card" id="tools-card">
+        <summary><span>Tools</span><span class="muted small" id="tools-count"></span></summary>
+        <input class="search" id="tools-search" type="search" placeholder="Filter tools…">
+        <ul class="tools" id="tools"></ul>
+      </details>
+
+      <details class="card" id="conn-card">
+        <summary><span>Connection</span><span class="muted small" id="conn-sub"></span></summary>
+        <dl class="details" id="details"></dl>
+        <div class="row wrap">
+          <button id="toggle" type="button">Stop</button>
+          <button id="test" type="button" title="Run a round trip through Illustrator's scripting engine">Test</button>
+          <button id="copy" type="button" title="Copy the command that registers this server with Claude Code">Copy setup</button>
+          <label class="auto"><input type="checkbox" id="autostart"> Start automatically</label>
+          <label class="auto"><input type="checkbox" id="animate"> Animations</label>
+        </div>
+      </details>
+
+      <div class="log-head">
+        <span>Activity</span>
+        <button id="clear" class="link" type="button">Clear</button>
+      </div>
+      <ol class="log" id="log"></ol>
+    </section>
+
+    <!-- ============================================================ AGENT -->
+    <section class="tab-page" id="tab-agent">
+      <div class="agent-bar">
+        <div class="chips" id="chips"></div>
+        <div class="agent-actions">
+          <button id="term-restart" type="button" title="Restart the session">↻</button>
+          <button id="term-stop" type="button" title="End the session">■</button>
+        </div>
+      </div>
+      <div class="term-wrap">
+        <div id="term"></div>
+        <div class="term-overlay" id="term-overlay">
+          <div class="overlay-card">
+            <div class="overlay-title" id="overlay-title">Start an agent</div>
+            <div class="overlay-sub" id="overlay-sub">It opens in the folder of the active document, with Illustrator connected, your brief, profile and skills loaded.</div>
+            <div class="row center">
+              <select id="assistant2"></select>
+              <button class="primary" id="term-start" type="button">▶ Start</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ COMMENTS -->
+    <section class="tab-page" id="tab-comments">
+      <div class="composer">
+        <div class="target" id="comment-target">Select something in Illustrator to comment on it.</div>
+        <textarea id="comment-text" rows="3" placeholder="What should change? e.g. “Make this title bigger and bolder”  (⌘↩ to add)"></textarea>
+        <div class="row">
+          <button class="primary" id="comment-add" type="button">＋ Comment</button>
+          <span class="grow"></span>
+          <button id="comments-send" type="button" title="Ask the agent to work through the open comments">Send to agent ➜</button>
+        </div>
+      </div>
+      <div class="row filters">
+        <div class="seg" id="comment-filter">
+          <button data-f="open" class="active" type="button">Open</button>
+          <button data-f="resolved" type="button">Resolved</button>
+          <button data-f="all" type="button">All</button>
+        </div>
+        <span class="grow"></span>
+        <label class="auto" title="Show the numbered pins on the canvas (a locked, non-printing layer)"><input type="checkbox" id="pins-visible" checked> Pins</label>
+      </div>
+      <ul class="comments" id="comments"></ul>
+    </section>
+  </main>
+
+  <!-- editors (brief, profile, skills) slide over everything -->
+  <div class="sheet" id="sheet" hidden>
+    <div class="sheet-head">
+      <button class="link" id="sheet-close" type="button">✕</button>
+      <div class="sheet-title" id="sheet-title"></div>
+      <button class="primary" id="sheet-save" type="button">Save</button>
+    </div>
+    <div class="sheet-sub" id="sheet-sub"></div>
+    <div class="sheet-body" id="sheet-body"></div>
   </div>
 
-  <dl class="details" id="details"></dl>
-
-  <div class="log-head">
-    <span>Activity</span>
-    <label class="auto"><input type="checkbox" id="autostart"> Start automatically</label>
-    <button id="clear" class="link" type="button">Clear</button>
-  </div>
-  <ol class="log" id="log"></ol>
+  <div class="toast" id="toast" hidden></div>
 
   <script src="js/panel.js"></script>
+  <script src="js/studio.js"></script>
+  <script src="js/agent.js"></script>
+  <script src="js/comments.js"></script>
 </body>
 </html>

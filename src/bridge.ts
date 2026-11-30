@@ -1,7 +1,8 @@
 import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { type Activity, describeCall } from "./activity.js";
 import { getEngine, type Engine } from "./engine.js";
-import { bundledPanelVersion, packageRoot, paths, PROTOCOL, SERVER_VERSION } from "./paths.js";
+import { bundledPanelVersion, paths, PROTOCOL, SERVER_NAME, SERVER_VERSION, serverScript, serverSpec } from "./paths.js";
 
 /** What the Illustrator panel writes to panel.json about once per second. */
 export interface PanelInfo {
@@ -19,6 +20,8 @@ export interface PanelInfo {
   errors: number;
   busy: { command: string; since: number } | null;
   document: string | null;
+  /** Full path of the active document (null when unsaved or none). */
+  documentPath?: string | null;
 }
 
 export type ConnectionState = "connected" | "busy" | "stopped" | "panel_error" | "not_responding" | "never_started";
@@ -110,6 +113,11 @@ export function buildScript(engine: Engine, command: string, args: Record<string
 
 let clientName = "MCP client";
 let seq = 0;
+let current: (Activity & { since: number }) | null = null;
+let lastCall: (Activity & { ok: boolean; ms: number; time: number; error?: string }) | null = null;
+let calls = 0;
+/** Only MCP servers advertise themselves to the panel (not CLI commands that also call Illustrator). */
+let presenceOn = false;
 
 export interface CallOptions {
   timeoutMs?: number;
@@ -126,8 +134,26 @@ export async function call<T = any>(command: string, args: Record<string, unknow
   const engine = getEngine();
   const timeoutMs = opts.timeoutMs ?? 60_000;
   const id = `${process.pid}-${++seq}`;
-  const body = JSON.stringify({ id, protocol: PROTOCOL, command, client: clientName, engineVersion: engine.version, timeoutMs, script: buildScript(engine, command, args) });
+  const act = describeCall(command, args);
+  const body = JSON.stringify({ id, protocol: PROTOCOL, command, label: act.label, kind: act.kind, client: clientName, engineVersion: engine.version, timeoutMs, script: buildScript(engine, command, args) });
+  const started = Date.now();
+  current = { ...act, since: started };
+  calls++;
+  if (presenceOn) writeServerHeartbeat();
+  try {
+    const result = await send<T>(command, panel, body, timeoutMs);
+    lastCall = { ...act, ok: true, ms: Date.now() - started, time: Date.now() };
+    return result;
+  } catch (e: any) {
+    lastCall = { ...act, ok: false, ms: Date.now() - started, time: Date.now(), error: e?.code ?? "ERROR" };
+    throw e;
+  } finally {
+    current = null;
+    if (presenceOn) writeServerHeartbeat();
+  }
+}
 
+async function send<T>(command: string, panel: PanelInfo, body: string, timeoutMs: number): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`http://127.0.0.1:${panel.port}/eval`, {
@@ -172,7 +198,7 @@ export function parseEngineReply<T>(raw: string, command: string): T {
 /* ------------------------------------------------------------------ server presence */
 
 function ensureDirs() {
-  for (const d of [paths.root, paths.servers, paths.engine, paths.captures]) mkdirSync(d, { recursive: true });
+  for (const d of [paths.root, paths.servers, paths.engine, paths.captures, paths.sessions]) mkdirSync(d, { recursive: true });
 }
 
 function writeAtomic(file: string, data: string) {
@@ -186,7 +212,7 @@ const serverFile = () => join(paths.servers, `${process.pid}.json`);
 function writeServerHeartbeat() {
   try {
     ensureDirs();
-    writeAtomic(serverFile(), JSON.stringify({ pid: process.pid, client: clientName, serverVersion: SERVER_VERSION, engineVersion: getEngine().version, time: Date.now() }));
+    writeAtomic(serverFile(), JSON.stringify({ pid: process.pid, client: clientName, serverVersion: SERVER_VERSION, engineVersion: getEngine().version, activity: current, lastCall, calls, time: Date.now() }));
   } catch {
     /* non-fatal */
   }
@@ -199,6 +225,7 @@ export function setClientName(name: string) {
 
 /** Advertise this server to the panel (it shows "Connected: <client>") and clean stale files. */
 export function startPresence() {
+  presenceOn = true;
   ensureDirs();
   writeInstallInfo();
   cleanupStale();
@@ -212,14 +239,21 @@ export function startPresence() {
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(sig, () => { bye(); process.exit(0); });
 }
 
-/** Lets the panel show the exact command to register this server ("Copy setup"). */
+/** Features of this server the panel can rely on (it checks before using them). */
+export const FEATURES = ["launch", "pty", "link", "permissions", "brief", "profile", "comments", "skills", "tools"];
+
+/**
+ * Lets the panel find node + this server (to run the CLI, the terminal and "Copy setup"), and
+ * writes mcp.json for `claude --mcp-config` and other clients.
+ */
 export function writeInstallInfo() {
   try {
     mkdirSync(paths.root, { recursive: true });
     writeFileSync(
       paths.installInfo,
-      JSON.stringify({ serverPath: join(packageRoot, "dist", "index.js"), nodePath: process.execPath, serverVersion: SERVER_VERSION, panelVersion: bundledPanelVersion(), time: Date.now() }, null, 2),
+      JSON.stringify({ serverPath: serverScript, nodePath: process.execPath, serverVersion: SERVER_VERSION, panelVersion: bundledPanelVersion(), features: FEATURES, time: Date.now() }, null, 2),
     );
+    writeFileSync(paths.mcpConfig, JSON.stringify({ mcpServers: { [SERVER_NAME]: serverSpec() } }, null, 2) + "\n");
   } catch {
     /* non-fatal */
   }

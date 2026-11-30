@@ -2,7 +2,7 @@
 export const INSTRUCTIONS = `This server controls Adobe Illustrator.
 
 How to work well:
-1. Call ai_status first. If it is not connected, tell the user its "fix" text and stop. If no document is open, call create_document.
+1. Call ai_status first. If it is not connected, tell the user its "fix" text and stop. If no document is open, call create_document. It also returns your memory: the project brief and notes, the user's artist profile and open comments. Follow them.
 2. Coordinates work like SVG/CSS: points (1pt = 1px) from the TOP-LEFT of the artboard, y grows DOWNWARD. Rotation is in degrees clockwise. Artboards are numbered from 1.
 3. Look before you edit: list_items gives each item's id, name, type and bounds {x, y, width, height}. Refer to items by id (or by the name you gave them).
 4. Give every item you create a clear \`name\`. Creation tools return the new item's id and bounds; use them to place the next items.
@@ -11,6 +11,10 @@ How to work well:
 7. After visual changes, call capture_view to SEE the result, then fix what looks wrong (overlaps, text overflow, alignment).
 8. Errors explain what went wrong and list valid options. Read the hint and retry with corrected arguments.
 9. run_extendscript is a last resort when no tool fits.
+10. Plan mode is for creative direction: only look (ai_status, get_document, list_items, get_item, capture_view, list_comments, get_skill) and discuss layout, hierarchy, type and color. Never modify, run scripts or export until the plan is approved.
+11. Comments are the user's requests pinned on artboards/items: list_comments, do the work, then resolve_comment with a one-line summary.
+12. Memory: when the user states a lasting preference (taste, fonts, palettes, habits), save it with project_memory update_profile; save project decisions with add_note and brief topics with set_brief.
+13. Techniques (After Effects handoff, 3D, halftone, gradients, layouts, social formats): get_skill lists recipes; read one before using it.
 More examples: read the resource illustrator-mcp://guide.`;
 
 export const GUIDE = `# Illustrator MCP cookbook

@@ -445,7 +445,7 @@ L.register("manage_layers", { modifies: true }, function (a) {
     if (L.indexOf(ACTIONS, action) < 0) throw L.err("BAD_VALUE", "Unknown action '" + a.action + "'.", "Use one of: " + ACTIONS.join(", "));
     if (action === "list") {
         var all = [];
-        for (var i = 0; i < doc.layers.length; i++) all.push(L.layerSummary(doc.layers[i], true));
+        for (var i = 0; i < doc.layers.length; i++) if (!L.isCommentsLayer(doc.layers[i])) all.push(L.layerSummary(doc.layers[i], true));
         return { layers: all, note: "Listed top to bottom." };
     }
     if (action === "create") {

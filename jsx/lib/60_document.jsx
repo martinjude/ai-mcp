@@ -94,7 +94,7 @@ L.removeFolder = function (folder) {
 
 L.safeName = function (s) { return String(s).replace(/[\/\\:\*\?"<>\|]+/g, "_").replace(/^\s+|\s+$/g, "") || "artboard"; };
 
-L.register("export", { modifies: false }, function (a) {
+L._export = function (a) {
     var doc = L.doc(), fmt = String(a.format || "png").toLowerCase().replace("jpeg", "jpg"), i;
     if (fmt !== "png" && fmt !== "jpg" && fmt !== "svg" && fmt !== "pdf") throw L.err("BAD_VALUE", "Unknown format '" + a.format + "'.", "Use png, jpg, svg or pdf.");
     if (!L.has(a, "path")) throw L.err("BAD_VALUE", "export needs `path`: a file ('~/Desktop/logo.png') or a folder ('~/Desktop/out/').");
@@ -172,6 +172,11 @@ L.register("export", { modifies: false }, function (a) {
         }
     }
     return { format: fmt, files: written };
+};
+
+L.register("export", { modifies: false }, function (a) {
+    var doc = L.doc();
+    return L.withPinsHidden(doc, function () { return L._export(a); });
 });
 
 /* ---------------------------------------------------------------- undo / redo */

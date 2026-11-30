@@ -2,6 +2,7 @@
 // that is closed without saving at the end. Usage: npm run test:live  [-- --keep]  (--keep leaves the doc open)
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { execFile } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -139,6 +140,32 @@ try {
   await step("export svg", "export", { format: "svg", path: join(out, "main.svg") }, (d) => existsSync(d.files[0].file));
   await step("export pdf all artboards to a folder", "export", { format: "pdf", path: out + "/pdf/", artboards: "all" }, (d) => d.files.length === 2 && d.files.every((f) => existsSync(f.file)));
   await step("export jpg", "export", { format: "jpg", path: join(out, "main.jpg"), width: 400 }, (d) => existsSync(d.files[0].file));
+
+  console.log("\nComments & memory");
+  const cli = (...a) => new Promise((res) => execFile(process.execPath, [join(root, "dist", "index.js"), ...a], { encoding: "utf8" }, (e, stdout) => { try { res(JSON.parse(stdout)); } catch { res({ ok: false, error: { message: stdout || String(e) } }); } }));
+  const pinLayer = "var L=null;for(var i=0;i<doc.layers.length;i++)if(doc.layers[i].name==='ILMCP Comments')L=doc.layers[i];";
+  await step("select Rect", "select_items", { items: ["Rect"] });
+  const added = await cli("comments", "add", "--text", "Live test: make it pop", "--json");
+  if (added.ok && added.result.comment.item?.name === "Rect") console.log("  ✓ comments add pins a comment on the selected item");
+  else { failures++; console.error("  ✗ comments add:", JSON.stringify(added).slice(0, 400)); }
+  const n = added.ok ? added.result.comment.n : 1;
+  await step("pin layer: locked, non-printing, one pin", "run_extendscript", { code: pinLayer + "return L ? [L.locked, L.printable, L.pageItems.length, L.pageItems[0].name] : null;" },
+    (d) => (d.result && d.result[0] === true && d.result[1] === false && d.result[2] === 1 && /^#\d+: Live test/.test(d.result[3])) || JSON.stringify(d.result));
+  await step("list_items ignores pins", "list_items", { search: "Live test" }, (d) => d.total === 0 || JSON.stringify(d.items));
+  await step("get_document hides the pin layer", "get_document", {}, (d) => !d.layers.some((l) => l.name === "ILMCP Comments"));
+  await step("move Rect 50pt right", "transform", { items: ["Rect"], dx: 50 });
+  const synced = await cli("comments", "sync", "--json");
+  if (!synced.ok) { failures++; console.error("  ✗ comments sync:", JSON.stringify(synced).slice(0, 300)); }
+  await step("list_comments follows the moved item", "list_comments", {}, (d) => {
+    const c = d.comments.find((x) => x.n === n);
+    return (c && c.item.found && near(c.point.x, c.item.box.x + c.item.box.width)) || JSON.stringify(c);
+  });
+  await step("capture_view with pins (hidden during capture)", "capture_view", { max_size: 256 }, (d, r) => r.content.some((c) => c.type === "image"));
+  await step("pins visible again after capture", "run_extendscript", { code: pinLayer + "return L ? L.visible : null;" }, (d) => d.result === true || JSON.stringify(d.result));
+  await step("project_memory read (snapshot of an unsaved doc)", "project_memory", { operation: "read" }, (d) => !!d.document && d.brief === null);
+  await step("resolve_comment removes the pin layer", "resolve_comment", { comment: n, summary: "live test done" }, (d) => d.comment.status === "resolved" && d.pins === 0);
+  await step("no pin layer left", "run_extendscript", { code: pinLayer + "return L === null;" }, (d) => d.result === true);
+  await cli("comments", "delete", String(n), "--json");
 
   console.log("\nUndo & scripting");
   const before = await step("count items", "run_extendscript", { code: "doc.pageItems.length" });

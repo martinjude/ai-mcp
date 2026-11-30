@@ -2,7 +2,8 @@
 // Runs in an isolated ILMCP_HOME, so it never touches a real Illustrator session.
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -22,8 +23,21 @@ let server = null, beatTimer = null, port = null;
 const writeJson = (file, obj) => { writeFileSync(file + ".tmp", JSON.stringify(obj)); renameSync(file + ".tmp", file); };
 const beat = () => writeJson(join(home, "panel.json"), { protocol: 1, panelVersion: "0.1.0", illustratorVersion: "30.8.2", port, token: TOKEN, running: true, time: Date.now(), startedAt: Date.now(), processed: seen.length, errors: 0, busy: null, document: "Untitled-1" });
 
+/* a saved document in a project folder (for memory, comments, skills) */
+const project = join(home, "Client Work");
+mkdirSync(project, { recursive: true });
+const docPath = join(project, "Poster.ai");
+writeFileSync(docPath, "");
+let savedDoc = false;
+const docRef = () => (savedDoc ? { name: "Poster.ai", path: docPath } : { name: "Untitled-1", path: null });
+const locate = (list) => (list ?? []).map((c) => ({ id: c.id, found: "item", artboard: { index: 1, name: "Poster" }, point: { x: 320, y: 40 }, item: { id: "123", name: "Title", type: "text" }, box: { x: 100, y: 40, width: 220, height: 60 } }));
+
 function engineReply(command, args) {
-  if (command === "status") return { ok: true, result: { illustratorVersion: "30.8.2", openDocuments: [{ name: "Untitled-1", active: true }] } };
+  if (command === "status") return { ok: true, result: { illustratorVersion: "30.8.2", openDocuments: [{ ...docRef(), active: true }] } };
+  if (command === "doc_snapshot") return { ok: true, result: { illustratorVersion: "30.8.2", document: { ...docRef(), colorMode: "RGB" }, artboards: [{ index: 1, name: "Poster", width: 1080, height: 1350 }], layers: [{ name: "Art", items: 3 }], fonts: ["Inter Bold"], colors: ["#111111", "#FF5A00"], swatches: [], images: { linked: 0, embedded: 0, missing: [], files: [] }, counts: { items: 3 } } };
+  if (command === "comment_target") return { ok: true, result: { document: docRef(), artboard: { index: 1, name: "Poster" }, point: { x: 320, y: 40 }, box: { x: 100, y: 40, width: 220, height: 60 }, item: { id: "123", name: "Title", type: "text" }, label: "Title", selection: 1 } };
+  if (command === "comment_locate") return { ok: true, result: { document: docRef(), located: locate(args.comments) } };
+  if (command === "comment_pins") return { ok: true, result: { document: docRef(), pins: (args.comments ?? []).length, located: locate(args.comments), visible: args.visible } };
   if (command === "get_item") return { ok: false, error: { code: "ITEM_NOT_FOUND", message: "No item named or with id 'Titel'.", hint: "Did you mean: Title? Call list_items to see item ids and names." } };
   if (command === "capture") {
     const png = new PNG({ width: 400, height: 200 });
@@ -122,6 +136,69 @@ try {
   check(!r.isError && decoded && decoded.width === 200 && decoded.height === 100, "capture_view returns a downscaled image");
   check(decoded && decoded.data[(50 * 200 + 150) * 4 + 1] === 255 && decoded.data[(50 * 200 + 150) * 4 + 3] === 255, "transparent areas are flattened onto white");
   check(readdirSync(join(home, "captures")).length === 0, "capture files are cleaned up");
+
+  console.log("\nMemory, comments, skills");
+  savedDoc = true;
+  r = await client.callTool({ name: "project_memory", arguments: { operation: "set_brief", brief: { work: "Gig poster, A2", fonts: "Druk Wide, Inter" } } });
+  const md = existsSync(join(project, ".claude", "CLAUDE.md")) ? readFileSync(join(project, ".claude", "CLAUDE.md"), "utf8") : "";
+  check(!r.isError && /### Type of work\nGig poster, A2/.test(md) && /### Typography\nDruk Wide, Inter/.test(md), "set_brief writes the brief (loose section names like 'fonts' map to Typography)");
+  check(/1080x1350/.test(md) && /Inter Bold/.test(md), "CLAUDE.md gets a document snapshot");
+  check(/Plan mode is for direction/.test(md), "CLAUDE.md carries the plan-mode rule");
+  const settings = JSON.parse(readFileSync(join(project, ".claude", "settings.json"), "utf8"));
+  check(settings.permissions.allow.includes("mcp__illustrator") && !settings.permissions.ask, "new projects allow every Illustrator tool by default");
+  check(existsSync(join(project, ".claude", "skills", "ae-handoff", "SKILL.md")) && existsSync(join(project, ".claude", "skills", "illustrator", "SKILL.md")), "skills are copied into .claude/skills");
+  r = await client.callTool({ name: "project_memory", arguments: { operation: "add_note", text: "Client wants the date in orange" } });
+  check(!r.isError && /- \d{4}-\d\d-\d\d: Client wants the date in orange/.test(readFileSync(join(project, ".claude", "CLAUDE.md"), "utf8")), "add_note appends a dated note");
+  r = await client.callTool({ name: "project_memory", arguments: { operation: "update_profile", section: "dislikes", text: "drop shadows" } });
+  check(!r.isError && /### Dislikes\n- drop shadows/.test(readFileSync(join(home, "profile.md"), "utf8")), "update_profile saves to the global artist profile");
+
+  // async: the fake panel answers the CLI's Illustrator calls from this same process
+  const cli = (...a) => new Promise((res) => execFile(process.execPath, [join(root, "dist", "index.js"), ...a], { env: { ...process.env, ILMCP_HOME: home }, encoding: "utf8" }, (e, stdout, stderr) => res({ stdout, stderr })));
+  let c = await cli("comments", "add", "--text", "Make the title bigger", "--json");
+  let cj = JSON.parse(c.stdout || "{}");
+  if (!cj.ok) console.error(c.stdout, c.stderr);
+  check(cj.ok && cj.result.comment.n === 1 && cj.result.comment.item.id === "123", "CLI: comments add pins a comment on the selection");
+  check(existsSync(join(project, ".claude", "comments.json")), "comments are stored in .claude/comments.json next to the document");
+  check(seen.some((q) => q.parsedCommand === "comment_pins" && q.args.comments.length === 1), "pins are drawn for open comments");
+  r = await client.callTool({ name: "ai_status", arguments: {} });
+  check(/Make the title bigger/.test(text(r)) && /Gig poster/.test(text(r)) && /drop shadows/.test(text(r)), "ai_status returns the brief, the profile and open comments");
+  r = await client.callTool({ name: "list_comments", arguments: {} });
+  const lc = JSON.parse(text(r));
+  check(!r.isError && lc.open === 1 && lc.comments[0].item.box.width === 220, "list_comments returns targets with current bounds");
+  r = await client.callTool({ name: "resolve_comment", arguments: { comment: "#1", summary: "Set the title in 120pt Druk Wide" } });
+  const store = JSON.parse(readFileSync(join(project, ".claude", "comments.json"), "utf8")).documents["Poster.ai"];
+  check(!r.isError && store.comments[0].status === "resolved" && store.comments[0].replies[0].author === "agent", "resolve_comment closes it with the agent's summary");
+  check(seen.filter((q) => q.parsedCommand === "comment_pins").pop().args.comments.length === 0, "resolved comments lose their pin");
+  r = await client.callTool({ name: "get_skill", arguments: {} });
+  check(!r.isError && /ae-handoff/.test(text(r)) && /halftone/.test(text(r)), "get_skill lists the bundled skills");
+  r = await client.callTool({ name: "get_skill", arguments: { name: "halftone" } });
+  check(!r.isError && /Vector halftone/.test(text(r)), "get_skill returns a recipe");
+  c = await cli("info", "--doc", docPath);
+  cj = JSON.parse(c.stdout || "{}");
+  check(cj.project?.dir === project && cj.permissions?.mode === "all" && cj.skills?.length >= 8, "CLI: info describes the project for the panel");
+
+  console.log("\nLaunching agents");
+  c = await cli("launch", "claude", "--doc", docPath, "--dry-run", "--here");
+  check(/--allowedTools mcp__illustrator /.test(c.stdout) && /--settings/.test(c.stdout) && c.stdout.includes(project), "claude: all Illustrator tools allowed, activity hooks, in the document's folder");
+  c = await cli("launch", "claude", "--doc", docPath, "--mode", "standard", "--dry-run", "--here");
+  check(/mcp__illustrator__draw_shape/.test(c.stdout) && !/run_extendscript/.test(c.stdout), "standard mode keeps asking for scripts");
+  c = await cli("launch", "claude", "--mode", "yolo", "--dry-run", "--here");
+  check(/--permission-mode bypassPermissions/.test(c.stdout), "yolo mode bypasses permissions");
+  c = await cli("launch", "opencode", "--doc", docPath, "--dry-run", "--here");
+  check(/OPENCODE_CONFIG=/.test(c.stdout), "opencode gets its MCP config through OPENCODE_CONFIG");
+  c = await cli("launch", "codex", "--dry-run", "--here");
+  check(/mcp_servers\.illustrator\.command=/.test(c.stdout), "codex gets the server through -c mcp_servers");
+
+  const hook = (event, input) => spawnSync(process.execPath, [join(root, "dist", "hook.js"), event], { input: JSON.stringify(input), env: { ...process.env, ILMCP_HOME: home }, encoding: "utf8" });
+  let h = hook("SessionStart", { session_id: "s1", cwd: project });
+  check(/artist profile/.test(h.stdout) && /drop shadows/.test(h.stdout), "SessionStart hook gives Claude the artist profile");
+  hook("UserPromptSubmit", { session_id: "s1", permission_mode: "plan" });
+  const sess = () => JSON.parse(readFileSync(join(home, "sessions", "s1.json"), "utf8"));
+  check(sess().state === "planning", "hook: a prompt in plan mode -> planning");
+  h = hook("UserPromptSubmit", { session_id: "s1", permission_mode: "default" });
+  check(sess().state === "working" && h.stdout === "", "hook: a normal prompt -> working (and prints nothing)");
+  hook("Stop", { session_id: "s1" });
+  check(sess().state === "idle" && sess().finishedAt, "hook: stop -> idle, finished");
 
   // panel restarted with a new token -> the server must pick it up from panel.json
   writeJson(join(home, "panel.json"), { ...JSON.parse(readFileSync(join(home, "panel.json"), "utf8")), running: false, time: Date.now() });

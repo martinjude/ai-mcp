@@ -57,7 +57,7 @@ L.register("get_document", {}, function (a) {
     o.artboards = [];
     for (i = 0; i < doc.artboards.length; i++) o.artboards.push(L.artboardSummary(doc, i));
     o.layers = [];
-    for (i = 0; i < doc.layers.length; i++) o.layers.push(L.layerSummary(doc.layers[i], true));
+    for (i = 0; i < doc.layers.length; i++) if (!L.isCommentsLayer(doc.layers[i])) o.layers.push(L.layerSummary(doc.layers[i], true));
     o.counts = {
         items: doc.pageItems.length, paths: doc.pathItems.length, text: doc.textFrames.length, groups: doc.groupItems.length,
         placed: doc.placedItems.length, raster: doc.rasterItems.length, symbols: doc.symbolItems.length,
@@ -93,7 +93,7 @@ L.register("list_items", {}, function (a) {
     var roots = [];
     if (L.has(a, "within")) roots = [L.item(a.within)];
     else if (L.has(a, "layer")) roots = [L.layer(a.layer)];
-    else for (var li = 0; li < doc.layers.length; li++) roots.push(doc.layers[li]);
+    else for (var li = 0; li < doc.layers.length; li++) if (!L.isCommentsLayer(doc.layers[li])) roots.push(doc.layers[li]);
 
     function consider(item, depth, parentId) {
         var matches = L._matchType(item, type);
@@ -298,7 +298,95 @@ L.register("capture", {}, function (a) {
     opts.resolution = res;
     opts.antiAliasing = true;
     opts.transparency = !!(a.transparent && L.toBool(a.transparent));
-    doc.imageCapture(file, bounds, opts);
+    L.withPinsHidden(doc, function () { doc.imageCapture(file, bounds, opts); });
     if (!file.exists) throw L.err("CAPTURE_FAILED", "Illustrator did not write the capture image.");
     return { path: file.fsName, target: label, widthPt: L.round(w), heightPt: L.round(h), box: L.boxFromBounds(bounds) };
+});
+
+/*
+ * Overview of the document for the project memory (.claude/CLAUDE.md snapshot): artboards, layers,
+ * fonts and colors in use, document swatches, images. Bounded so it stays fast on big files.
+ */
+L.register("doc_snapshot", {}, function (a) {
+    var doc = L.doc(), i, j, truncated = false, MAX_TEXT = 400, MAX_PATHS = 2000;
+    var o = {
+        illustratorVersion: app.version,
+        document: L.commentDoc(doc),
+        artboards: [],
+        layers: [],
+        fonts: [],
+        colors: [],
+        swatches: [],
+        images: { linked: 0, embedded: 0, missing: [], files: [] },
+        counts: { items: doc.pageItems.length, paths: doc.pathItems.length, text: doc.textFrames.length, groups: doc.groupItems.length }
+    };
+    o.document.colorMode = doc.documentColorSpace === DocumentColorSpace.CMYK ? "CMYK" : "RGB";
+    o.document.rulerUnits = L.safe(function () { return String(doc.rulerUnits).replace("RulerUnits.", ""); }, null);
+    for (i = 0; i < doc.artboards.length; i++) {
+        var s = L.artboardSummary(doc, i);
+        o.artboards.push({ index: s.index, name: s.name, width: s.width, height: s.height });
+    }
+    for (i = 0; i < doc.layers.length; i++) {
+        var ly = doc.layers[i];
+        if (L.isCommentsLayer(ly)) continue;
+        var lo = { name: ly.name, items: ly.pageItems.length };
+        if (ly.locked) lo.locked = true;
+        if (!ly.visible) lo.hidden = true;
+        o.layers.push(lo);
+    }
+    /* fonts: first and last character of each text frame */
+    var fonts = {}, fontList = [];
+    function addFont(range) {
+        var f = L.safe(function () { return range.characterAttributes.textFont; }, null);
+        if (!f) return;
+        var n = L.safe(function () { return f.family + " " + f.style; }, null) || L.safe(function () { return f.name; }, null);
+        if (n && !fonts[n]) { fonts[n] = 1; fontList.push(n); }
+    }
+    for (i = 0; i < doc.textFrames.length; i++) {
+        if (i >= MAX_TEXT) { truncated = true; break; }
+        var tf = doc.textFrames[i], chars = L.safe(function () { return tf.characters; }, null);
+        if (!chars || !chars.length) continue;
+        addFont(chars[0]);
+        if (chars.length > 1) addFont(chars[chars.length - 1]);
+    }
+    o.fonts = fontList.slice(0, 30);
+    /* fill / stroke colors by frequency */
+    var counts = {}, keys = [];
+    function addColor(c) {
+        var v = L.colorOut(c);
+        if (v && typeof v === "object" && v.spot) v = v.spot + " (spot)";
+        if (typeof v !== "string" || v === "none") return;
+        if (!counts[v]) { counts[v] = 0; keys.push(v); }
+        counts[v]++;
+    }
+    for (i = 0; i < doc.pathItems.length; i++) {
+        if (i >= MAX_PATHS) { truncated = true; break; }
+        var p = doc.pathItems[i];
+        if (L.isPinItem(p)) continue;
+        if (L.safe(function () { return p.filled; }, false)) addColor(L.safe(function () { return p.fillColor; }, null));
+        if (L.safe(function () { return p.stroked; }, false)) addColor(L.safe(function () { return p.strokeColor; }, null));
+    }
+    keys.sort(function (x, y) { return counts[y] - counts[x]; });
+    o.colors = keys.slice(0, 16);
+    /* swatches the user organised (named swatch groups) and spot colors */
+    L.safe(function () {
+        for (i = 1; i < doc.swatchGroups.length && o.swatches.length < 30; i++) {
+            var sg = doc.swatchGroups[i], all = sg.getAllSwatches();
+            for (j = 0; j < all.length && o.swatches.length < 30; j++) o.swatches.push(sg.name + "/" + all[j].name);
+        }
+        for (i = 0; i < doc.spots.length && o.swatches.length < 30; i++) {
+            if (doc.spots[i].name.charAt(0) !== "[") o.swatches.push(doc.spots[i].name + " (spot)");
+        }
+        return 1;
+    });
+    for (i = 0; i < doc.placedItems.length && i < 200; i++) {
+        var pl = doc.placedItems[i];
+        o.images.linked++;
+        var f = L.safe(function () { return pl.file; }, null);
+        if (!f || !f.exists) o.images.missing.push(L.safe(function () { return decodeURI(pl.file.name); }, pl.name || "?"));
+        else if (o.images.files.length < 12) o.images.files.push(decodeURI(f.name));
+    }
+    o.images.embedded = doc.rasterItems.length;
+    if (truncated) o.truncated = true;
+    return o;
 });

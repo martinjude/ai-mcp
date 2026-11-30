@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<ExtensionManifest Version="7.0" ExtensionBundleId="com.ilmcp.bridge" ExtensionBundleVersion="0.1.0"
+<ExtensionManifest Version="7.0" ExtensionBundleId="com.ilmcp.bridge" ExtensionBundleVersion="0.2.0"
   ExtensionBundleName="Illustrator MCP" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
   <ExtensionList>
-    <Extension Id="com.ilmcp.bridge.panel" Version="0.1.0" />
+    <Extension Id="com.ilmcp.bridge.panel" Version="0.2.0" />
   </ExtensionList>
   <ExecutionEnvironment>
     <HostList>
@@ -33,8 +33,8 @@
           <Type>Panel</Type>
           <Menu>Illustrator MCP</Menu>
           <Geometry>
-            <Size><Width>290</Width><Height>420</Height></Size>
-            <MinSize><Width>200</Width><Height>150</Height></MinSize>
+            <Size><Width>380</Width><Height>620</Height></Size>
+            <MinSize><Width>240</Width><Height>200</Height></MinSize>
             <MaxSize><Width>1200</Width><Height>2000</Height></MaxSize>
           </Geometry>
         </UI>

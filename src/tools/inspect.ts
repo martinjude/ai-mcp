@@ -6,6 +6,7 @@ import { getEngine } from "../engine.js";
 import { preparePreview } from "../image.js";
 import { bundledPanelVersion, paths, SERVER_VERSION } from "../paths.js";
 import { artboard, bool, int, items, len } from "../schemas.js";
+import { memoryFor } from "./project.js";
 import { fail, ok, type ToolDef } from "./registry.js";
 
 export const inspectTools: ToolDef[] = [
@@ -15,7 +16,8 @@ export const inspectTools: ToolDef[] = [
     category: "status",
     readOnly: true,
     description:
-      "Check whether Illustrator is connected and get an overview: version, open documents, the active document's artboard size, layers and selection. " +
+      "Check whether Illustrator is connected and get an overview: version, open documents, the active document's artboard size, layers and selection, " +
+      "plus your memory: the project brief and notes, the user's artist profile, and open comments to work on. " +
       "Call this FIRST. If it reports connected=false, tell the user the `fix` text and stop.",
     input: {},
     handler: async () => {
@@ -37,8 +39,11 @@ export const inspectTools: ToolDef[] = [
       }
       if (!base.connected) return ok(base);
       try {
-        const ai = await call("status", {}, { timeoutMs: 15_000 });
-        return ok({ ...base, illustrator: ai, conventions: "Units: points (1pt = 1px). Origin: top-left of the artboard, y grows DOWN. Rotation: degrees clockwise. Artboards numbered from 1." });
+        const ai = await call<any>("status", {}, { timeoutMs: 15_000 });
+        const active = (ai?.openDocuments ?? []).find((d: any) => d.active) ?? null;
+        let memory: Record<string, unknown> = {};
+        try { memory = memoryFor(active ? { name: active.name, path: active.path ?? null } : null); } catch { /* best effort */ }
+        return ok({ ...base, illustrator: ai, ...memory, conventions: "Units: points (1pt = 1px). Origin: top-left of the artboard, y grows DOWN. Rotation: degrees clockwise. Artboards numbered from 1." });
       } catch (e) {
         const r = fail(e);
         return { ...r, content: [{ type: "text", text: JSON.stringify(base, null, 1) }, ...r.content] };

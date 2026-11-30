@@ -1,10 +1,13 @@
 /*
- * Illustrator MCP panel.
+ * Illustrator MCP panel: core.
  *
  * Runs a small HTTP server on 127.0.0.1 (CEP gives panels Node.js). MCP servers find it through
  * panel.json in the shared folder (port + random token), POST ExtendScript to /eval, and the panel
  * runs it in Illustrator with evalScript, one job at a time. The panel holds no Illustrator logic:
- * the engine ships with the MCP server and is hot-loaded, so the panel rarely needs updating.
+ * the engine ships with the MCP server and is hot-loaded.
+ *
+ * This file also exposes window.ILMCP, used by studio.js, agent.js and comments.js: shared state,
+ * the server CLI (run with the user's Node from install.json), events, tabs and the mascot.
  */
 (function () {
   "use strict";
@@ -32,13 +35,30 @@
     busy: null,
     queue: [],
     clients: [],
+    sessions: [],
     lastClientActivity: null,
     lastEngine: null,
+    lastError: null,
+    lastDone: null,
     document: null,
+    documentPath: null,
+    selection: 0,
+    selectionLabel: "",
+    artboard: "",
     hostVersion: "?",
     panelVersion: "?",
     testing: false,
+    tab: "studio",
+    pty: null,
+    mascot: null,
   };
+
+  var listeners = {};
+  function on(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); }
+  function emit(ev, data) {
+    var l = listeners[ev] || [];
+    for (var i = 0; i < l.length; i++) { try { l[i](data); } catch (e) { console.error(e); } }
+  }
 
   /* ------------------------------------------------------------------ environment */
 
@@ -51,13 +71,22 @@
   var os = nodeRequire("os");
   var http = nodeRequire("http");
   var crypto = nodeRequire("crypto");
+  var childProcess = nodeRequire("child_process");
   var proc = typeof process !== "undefined" ? process : nodeRequire("process");
 
   var ROOT = proc.env.ILMCP_HOME ||
     (proc.platform === "win32" ? path.join(proc.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"), "illustrator-mcp")
       : path.join(os.homedir(), "Library", "Application Support", "illustrator-mcp"));
+  /* panel errors go to <shared folder>/panel-errors.log (shown by `illustrator-mcp doctor`) */
+  window.addEventListener("error", function (e) {
+    try {
+      fs.mkdirSync(ROOT, { recursive: true });
+      fs.appendFileSync(path.join(ROOT, "panel-errors.log"), new Date().toISOString() + " " + (e.message || e) + " (" + (e.filename || "").split("/").pop() + ":" + e.lineno + ")\n");
+    } catch (x) { /* ignore */ }
+  });
   var PANEL_FILE = path.join(ROOT, "panel.json");
   var SERVERS_DIR = path.join(ROOT, "servers");
+  var SESSIONS_DIR = path.join(ROOT, "sessions");
   var INSTALL_FILE = path.join(ROOT, "install.json");
 
   var panelDir = (function () {
@@ -79,7 +108,7 @@
   } catch (e) { /* not in a host */ }
   if (cep) {
     cep.addEventListener("com.adobe.csxs.events.ThemeColorChanged", function () {
-      try { applyTheme(JSON.parse(cep.getHostEnvironment()).appSkinInfo); } catch (e) { /* ignore */ }
+      try { applyTheme(JSON.parse(cep.getHostEnvironment()).appSkinInfo); emit("theme"); } catch (e) { /* ignore */ }
     });
   }
 
@@ -90,6 +119,94 @@
     root.style.setProperty("--bg", "rgb(" + Math.round(c.red) + "," + Math.round(c.green) + "," + Math.round(c.blue) + ")");
     var lum = (0.299 * c.red + 0.587 * c.green + 0.114 * c.blue) / 255;
     root.classList.toggle("light", lum > 0.55);
+  }
+
+  /* Let the panel keep keys Illustrator would otherwise take (Tab, arrows, Esc, Delete, Ctrl-keys) while it has focus. */
+  (function registerKeys() {
+    if (!cep || !cep.registerKeyEventsInterest) return;
+    var keys = [], i, mods = [{}, { shiftKey: true }, { ctrlKey: true }, { altKey: true }, { ctrlKey: true, shiftKey: true }];
+    var codes = [];
+    if (proc.platform === "darwin") { for (i = 0; i <= 126; i++) codes.push(i); }
+    else { for (i = 8; i <= 222; i++) codes.push(i); }
+    for (i = 0; i < codes.length; i++) {
+      for (var m = 0; m < mods.length; m++) {
+        var k = { keyCode: codes[i] };
+        for (var p in mods[m]) if (mods[m].hasOwnProperty(p)) k[p] = mods[m][p];
+        keys.push(k);
+      }
+    }
+    var cmd = proc.platform === "darwin" ? [0, 8, 9, 7, 40] : [65, 67, 86, 88, 75]; /* A C V X K with Cmd/Ctrl */
+    for (i = 0; i < cmd.length; i++) keys.push(proc.platform === "darwin" ? { keyCode: cmd[i], metaKey: true } : { keyCode: cmd[i], ctrlKey: true });
+    try { cep.registerKeyEventsInterest(JSON.stringify(keys)); } catch (e) { /* older CEP */ }
+  })();
+
+  /* ------------------------------------------------------------------ server CLI */
+
+  function readInstall() {
+    try { return JSON.parse(fs.readFileSync(INSTALL_FILE, "utf8")); } catch (e) { return null; }
+  }
+
+  /** Where node and the server are: install.json, else the repo this panel is linked from. */
+  function serverInfo() {
+    var info = readInstall() || {};
+    var serverPath = info.serverPath, nodePath = info.nodePath;
+    if (!serverPath || !fs.existsSync(serverPath)) {
+      try { serverPath = path.join(fs.realpathSync(panelDir), "..", "dist", "index.js"); } catch (e) { serverPath = null; }
+    }
+    if (!nodePath || !fs.existsSync(nodePath)) {
+      var cands = ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"];
+      nodePath = null;
+      for (var i = 0; i < cands.length; i++) if (fs.existsSync(cands[i])) { nodePath = cands[i]; break; }
+    }
+    return { nodePath: nodePath, serverPath: serverPath && fs.existsSync(serverPath) ? serverPath : null, features: info.features || [] };
+  }
+
+  function childEnv() {
+    var e = {};
+    for (var k in proc.env) if (proc.env.hasOwnProperty(k)) e[k] = proc.env[k];
+    var extra = ["/opt/homebrew/bin", "/usr/local/bin", path.join(os.homedir(), ".local", "bin"), path.join(os.homedir(), ".claude", "local"), "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+    var si = serverInfo();
+    if (si.nodePath) extra.unshift(path.dirname(si.nodePath));
+    e.PATH = (e.PATH ? e.PATH + path.delimiter : "") + extra.join(path.delimiter);
+    if (!e.LANG && !e.LC_ALL) e.LANG = "en_US.UTF-8";
+    if (proc.env.ILMCP_HOME) e.ILMCP_HOME = proc.env.ILMCP_HOME;
+    return e;
+  }
+
+  /**
+   * Run `illustrator-mcp <args>` with the user's Node. cb(err, stdout, json): json is the parsed
+   * stdout when it is JSON. Asynchronous, so the bridge keeps serving the CLI's own Illustrator calls.
+   */
+  function cli(args, cb) {
+    var si = serverInfo();
+    if (!si.nodePath || !si.serverPath) {
+      var msg = "Can't find Node or the illustrator-mcp server. Run `node dist/index.js install` in the illustrator-mcp folder.";
+      if (cb) setTimeout(function () { cb(new Error(msg), "", null); }, 0);
+      return null;
+    }
+    var out = "", err = "";
+    var child;
+    try {
+      child = childProcess.spawn(si.nodePath, [si.serverPath].concat(args), { cwd: path.dirname(si.serverPath), env: childEnv() });
+    } catch (e) {
+      if (cb) cb(e, "", null);
+      return null;
+    }
+    child.stdout.on("data", function (d) { out += d; });
+    child.stderr.on("data", function (d) { err += d; });
+    child.on("error", function (e) { if (cb) { cb(e, out, null); cb = null; } });
+    child.on("close", function (code) {
+      if (!cb) return;
+      var json = null;
+      try { json = JSON.parse(out); } catch (e) { /* not JSON */ }
+      cb(code === 0 || json ? null : new Error((err || out || "exit code " + code).trim().split("\n").slice(-3).join(" ")), out, json);
+      cb = null;
+    });
+    return child;
+  }
+
+  function openPath(p) {
+    try { childProcess.spawn(proc.platform === "win32" ? "explorer" : "open", [p], { detached: true, stdio: "ignore" }).unref(); } catch (e) { /* ignore */ }
   }
 
   /* ------------------------------------------------------------------ ExtendScript */
@@ -110,14 +227,15 @@
     var job = state.queue.shift();
     var started = Date.now();
     var finished = false;
-    state.busy = { command: job.command, since: started };
+    state.busy = { command: job.command, label: job.label || job.command, kind: job.kind || "edit", since: started };
     render();
     var watchdog = setTimeout(function () {
       if (finished) return;
       finished = true;
       job.done({ ok: false, error: { code: "TIMEOUT", message: "Illustrator did not finish \"" + job.command + "\" within " + Math.round(job.timeoutMs / 1000) + "s.", hint: "Illustrator may be showing a dialog or still working. The command may still complete." } });
-      addLog(job.command, false, Date.now() - started, "timed out", job.client);
+      addLog(job, false, Date.now() - started, "timed out");
       state.errors++;
+      state.lastError = Date.now();
       state.busy = null;
       pump();
     }, job.timeoutMs + 1000);
@@ -132,9 +250,13 @@
         msg = String(raw).slice(0, 300);
         try { var parsed = JSON.parse(raw); if (parsed && parsed.error) msg = parsed.error.code + ": " + parsed.error.message; } catch (e) { /* not JSON */ }
         state.errors++;
+        if (job.command !== "__internal") state.lastError = Date.now();
       }
       state.processed++;
-      if (job.command !== "__internal") addLog(job.command, ok, ms, msg, job.client);
+      if (job.command !== "__internal") {
+        addLog(job, ok, ms, msg);
+        state.lastDone = { kind: job.kind || "edit", label: job.label, time: Date.now() };
+      }
       state.busy = null;
       job.done({ ok: true, raw: raw });
       pump();
@@ -177,6 +299,8 @@
       if (msg.engineVersion) state.lastEngine = msg.engineVersion;
       enqueue({
         command: String(msg.command || "eval"),
+        label: msg.label ? String(msg.label) : null,
+        kind: msg.kind ? String(msg.kind) : null,
         client: msg.client ? String(msg.client) : null,
         script: msg.script,
         timeoutMs: Math.max(1000, Math.min(30 * 60 * 1000, Number(msg.timeoutMs) || 60000)),
@@ -254,34 +378,65 @@
         errors: state.errors,
         busy: state.busy,
         document: state.document,
+        documentPath: state.documentPath,
       });
     } catch (e) {
       if (!state.error) { state.error = "Can't write " + PANEL_FILE + ": " + e.message; render(); }
     }
   }
 
-  function readClients() {
+  function readJsonDir(dir, maxAge) {
     var out = [];
     try {
-      var files = fs.readdirSync(SERVERS_DIR);
+      var files = fs.readdirSync(dir);
       for (var i = 0; i < files.length; i++) {
         if (!/\.json$/.test(files[i])) continue;
         try {
-          var info = JSON.parse(fs.readFileSync(path.join(SERVERS_DIR, files[i]), "utf8"));
-          if (Date.now() - info.time < CLIENT_FRESH_MS) out.push(info);
+          var info = JSON.parse(fs.readFileSync(path.join(dir, files[i]), "utf8"));
+          if (Date.now() - info.time < maxAge) out.push(info);
         } catch (e) { /* being written */ }
       }
     } catch (e) { /* folder not created yet */ }
-    state.clients = out;
+    return out;
   }
 
-  var docPollPending = false;
+  function readClients() {
+    state.clients = readJsonDir(SERVERS_DIR, CLIENT_FRESH_MS);
+    var prev = state.sessions;
+    state.sessions = readJsonDir(SESSIONS_DIR, 6 * 60 * 60 * 1000);
+    /* a turn just ended somewhere */
+    for (var i = 0; i < state.sessions.length; i++) {
+      var s = state.sessions[i];
+      for (var j = 0; j < prev.length; j++) {
+        if (prev[j].session === s.session && prev[j].state !== "idle" && s.state === "idle") emit("turnDone", s);
+      }
+    }
+  }
+
+  /* active document, its path, the selection (for comments) and the active artboard */
+  var DOC_POLL = "(function(){if(!app.documents.length)return '';var d=app.activeDocument,p='',n=0,l='',ab='';" +
+    "try{if(d.path&&d.path.fsName)p=d.fullName.fsName;}catch(e){}" +
+    "try{var s=d.selection;if(s&&s.typename==='TextRange'){n=1;l='text';}else if(s&&s.length){n=s.length;var it=s[0];" +
+    "l=it.name||(it.typename==='TextFrame'?String(it.contents).substr(0,40):it.typename.replace('Item','').replace('Frame',''));}}catch(e){}" +
+    "try{ab=d.artboards[d.artboards.getActiveArtboardIndex()].name;}catch(e){}" +
+    "return d.name+'\\u0001'+p+'\\u0001'+n+'\\u0001'+l+'\\u0001'+ab;})()";
+
+  var docPollPending = false, lastDocKey = null;
   function pollDocument() {
-    if (!state.running || state.busy || state.queue.length || docPollPending) return;
+    if (state.busy || state.queue.length || docPollPending || !cep) return;
     docPollPending = true;
-    evalScript("app.documents.length ? app.activeDocument.name : ''", function (r) {
+    evalScript(DOC_POLL, function (r) {
       docPollPending = false;
-      if (typeof r === "string" && r !== "EvalScript error.") state.document = r || null;
+      if (typeof r !== "string" || r === "EvalScript error.") return;
+      var parts = r ? r.split("\u0001") : [];
+      state.document = parts[0] || null;
+      state.documentPath = parts[1] || null;
+      state.selection = Number(parts[2] || 0);
+      state.selectionLabel = parts[3] || "";
+      state.artboard = parts[4] || "";
+      var key = (state.document || "") + "|" + (state.documentPath || "");
+      if (key !== lastDocKey) { lastDocKey = key; emit("doc", { name: state.document, path: state.documentPath }); }
+      emit("selection");
     });
   }
 
@@ -308,26 +463,71 @@
     return Math.round(s / 3600) + " h ago";
   }
 
+  function dur(ms) {
+    var s = Math.max(0, Math.round(ms / 1000));
+    return s < 60 ? s + "s" : Math.floor(s / 60) + "m " + (s % 60 < 10 ? "0" : "") + (s % 60) + "s";
+  }
+
   function clientNames() {
     var names = [];
     for (var i = 0; i < state.clients.length; i++) if (names.indexOf(state.clients[i].client) < 0) names.push(state.clients[i].client);
     return names;
   }
 
+  /* What the mascot does, and the bold activity line under the title. */
+  function activityView() {
+    var now = Date.now(), i, s, sess = null, waiting = null, planning = null, done = null;
+    for (i = 0; i < state.sessions.length; i++) {
+      s = state.sessions[i];
+      if (s.state === "waiting") waiting = s;
+      else if (s.state === "planning") planning = planning || s;
+      else if (s.state === "working") sess = sess || s;
+      if (s.state === "idle" && s.finishedAt && now - s.finishedAt < 5000) done = s;
+    }
+    var lastCall = null;
+    for (i = 0; i < state.clients.length; i++) {
+      var lc = state.clients[i].lastCall;
+      if (lc && (!lastCall || lc.time > lastCall.time)) lastCall = lc;
+    }
+    if (!state.running) return { m: "off", text: "", bar: "" };
+    if (state.error) return { m: "oops", text: "Something's wrong (see below)", cls: "alert", bar: "" };
+    if (waiting) return { m: "alert", text: "Needs you: " + (waiting.message || "answer in the Agent tab"), cls: "alert", bar: "alert" };
+    if (state.lastError && now - state.lastError < 4000) return { m: "oops", text: "Oops, a command failed (the agent will retry)", cls: "alert", bar: planning || sess ? "on" : "" };
+    if (state.busy && state.busy.command !== "__internal") return { m: state.busy.kind === "inspect" ? "look" : "draw", text: state.busy.label + "…", bar: planning ? "plan" : "on" };
+    if (state.lastDone && now - state.lastDone.time < 1500) return { m: state.lastDone.kind === "inspect" ? "look" : "draw", text: (state.lastDone.label || "") + "…", bar: planning ? "plan" : "on" };
+    if (planning) return { m: "plan", text: "Planning… " + dur(now - (planning.turnStartedAt || planning.since)), cls: "plan", bar: "plan" };
+    if (sess) return { m: "think", text: "Thinking… " + dur(now - (sess.turnStartedAt || sess.since)), bar: "on" };
+    if (done) return { m: "happy", text: "Done! Your turn.", cls: "done", bar: "" };
+    if (!clientNames().length && !state.pty) return { m: "sleep", text: "", bar: "" };
+    return { m: "idle", text: "", bar: "" };
+  }
+
   function render() {
     var names = clientNames();
     if (state.error) show("bad", "Error", state.error);
-    else if (!state.running) show("", "Stopped", "Click Start to accept MCP connections.");
-    else if (state.busy) show("busy", "Working: " + state.busy.command, names.length ? "Connected · " + names.join(", ") : "");
-    else if (names.length) show("ok", "Connected", names.join(", ") + (names.length > 1 ? "" : "") + " · last command " + ago(state.lastClientActivity));
-    else show("wait", "Waiting for an MCP client", "Ready on port " + state.port + ". Start Claude (or another MCP client) with the illustrator server.");
+    else if (!state.running) show("", "Stopped", "Click Start (Studio > Connection) to accept MCP connections.");
+    else if (names.length) show(state.busy ? "busy" : "ok", "Connected", names.join(", ") + " · " + (state.document || "no document") + " · last command " + ago(state.lastClientActivity));
+    else if (state.pty) show("ok", "Ready", state.pty.label + " is running in " + path.basename(state.pty.cwd) + " (Agent tab).");
+    else show("wait", "Ready", (state.document ? state.document + " · " : "") + "start an agent in the Agent tab.");
+
+    var av = activityView();
+    var act = $("activity");
+    act.textContent = av.text;
+    act.title = av.text;
+    act.className = "activity" + (av.cls ? " " + av.cls : "");
+    $("workbar").className = "workbar" + (av.bar ? " " + av.bar : "");
+    if (state.mascot !== av.m) {
+      state.mascot = av.m;
+      $("mascot").className = "mascot m-" + av.m;
+    }
 
     $("toggle").textContent = state.running ? "Stop" : "Start";
     $("test").disabled = !cep || state.testing;
+    $("conn-sub").textContent = state.running ? "port " + state.port + (names.length ? " · " + names.length + " client(s)" : "") : "stopped";
 
     var rows = [
       ["Illustrator", state.hostVersion],
-      ["Document", state.document || "–"],
+      ["Document", state.document ? state.document + (state.documentPath ? "" : " (unsaved)") : "–"],
       ["Clients", names.length ? names.join(", ") + (state.clients.length > 1 ? " (" + state.clients.length + " servers)" : "") : "none"],
       ["Commands", state.processed + (state.errors ? " (" + state.errors + " errors)" : "")],
       ["Engine", state.lastEngine || "loads on first command"],
@@ -343,6 +543,7 @@
       dl.appendChild(dt);
       dl.appendChild(dd);
     }
+    emit("render");
   }
 
   function time() {
@@ -365,11 +566,23 @@
     while (log.children.length > MAX_LOG) log.removeChild(log.lastChild);
   }
 
-  function addLog(command, ok, ms, message, client) {
-    addEntry(ok ? "ok" : "err", command + (message ? " — " + message : ""), ms, (client ? "From " + client + "\n" : "") + (message || "OK"));
+  function addLog(job, ok, ms, message) {
+    var text = (job.label || job.command) + (message ? " — " + message : "");
+    addEntry(ok ? "ok" : "err", text, ms, job.command + (job.client ? " · from " + job.client : "") + "\n" + (message || "OK"));
   }
 
   function addInfo(text, isError) { addEntry(isError ? "err" : "info", text, null, text); }
+
+  var toastTimer = null;
+  function toast(text, bad) {
+    var t = $("toast");
+    t.textContent = text;
+    t.className = "toast" + (bad ? " bad" : "");
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.hidden = true; }, bad ? 6000 : 3000);
+  }
+  $("toast").addEventListener("click", function () { $("toast").hidden = true; });
 
   function copyText(text) {
     var ta = document.createElement("textarea");
@@ -379,30 +592,55 @@
     var ok = false;
     try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
     document.body.removeChild(ta);
+    if (!ok && proc.platform === "darwin") {
+      try { var p = childProcess.spawn("pbcopy"); p.stdin.end(text); ok = true; } catch (e2) { ok = false; }
+    }
     return ok;
   }
 
   function setupCommand() {
+    var si = serverInfo();
+    return 'node "' + (si.serverPath || path.join(panelDir, "..", "dist", "index.js")) + '" link';
+  }
+
+  /* ------------------------------------------------------------------ tabs */
+
+  function showTab(name) {
+    state.tab = name;
+    var btns = document.querySelectorAll(".tab-btn"), pages = document.querySelectorAll(".tab-page"), i;
+    for (i = 0; i < btns.length; i++) btns[i].classList.toggle("active", btns[i].getAttribute("data-tab") === name);
+    for (i = 0; i < pages.length; i++) pages[i].classList.toggle("active", pages[i].id === "tab-" + name);
+    pref("tab", name);
+    emit("tab", name);
+  }
+  var tabBtns = document.querySelectorAll(".tab-btn");
+  for (var ti = 0; ti < tabBtns.length; ti++) {
+    tabBtns[ti].addEventListener("click", function (e) { showTab(e.currentTarget.getAttribute("data-tab")); });
+  }
+
+  /* ------------------------------------------------------------------ preferences */
+
+  function pref(key, value) {
     try {
-      var info = JSON.parse(fs.readFileSync(INSTALL_FILE, "utf8"));
-      return 'claude mcp add illustrator -- "' + info.nodePath + '" "' + info.serverPath + '"';
-    } catch (e) {
-      return 'claude mcp add illustrator -- node "' + path.join(fs.realpathSync(panelDir), "..", "dist", "index.js") + '"';
-    }
+      if (value === undefined) return localStorage.getItem("ilmcp." + key);
+      localStorage.setItem("ilmcp." + key, String(value));
+    } catch (e) { /* ignore */ }
+    return null;
   }
 
   /* ------------------------------------------------------------------ wiring */
 
-  function getAuto() { try { return localStorage.getItem("ilmcp.autostart") !== "0"; } catch (e) { return true; } }
-  function setAuto(v) { try { localStorage.setItem("ilmcp.autostart", v ? "1" : "0"); } catch (e) { /* ignore */ } }
-
   $("toggle").addEventListener("click", function () { if (state.running) stop(); else start(); });
   $("clear").addEventListener("click", function () { $("log").innerHTML = ""; });
-  $("autostart").checked = getAuto();
-  $("autostart").addEventListener("change", function (e) { setAuto(e.target.checked); });
+  $("autostart").checked = pref("autostart") !== "0";
+  $("autostart").addEventListener("change", function (e) { pref("autostart", e.target.checked ? "1" : "0"); });
+  $("animate").checked = pref("animate") !== "0";
+  document.body.classList.toggle("no-anim", !$("animate").checked);
+  $("animate").addEventListener("change", function (e) { pref("animate", e.target.checked ? "1" : "0"); document.body.classList.toggle("no-anim", !e.target.checked); });
   $("copy").addEventListener("click", function () {
     var cmd = setupCommand();
     addInfo(copyText(cmd) ? "Copied: " + cmd : "Run in a terminal: " + cmd);
+    toast("Copied. Run it in a terminal to register Illustrator with Claude Code everywhere.");
   });
   $("test").addEventListener("click", function () {
     state.testing = true;
@@ -425,17 +663,40 @@
   window.addEventListener("beforeunload", function () {
     try { if (state.server) state.server.close(); } catch (e) { /* ignore */ }
     heartbeat(true);
+    emit("unload");
   });
 
+  window.ILMCP = {
+    state: state, fs: fs, path: path, os: os, proc: proc, childProcess: childProcess, nodeRequire: nodeRequire,
+    ROOT: ROOT, panelDir: panelDir, $: $,
+    on: on, emit: emit, cli: cli, serverInfo: serverInfo, childEnv: childEnv, openPath: openPath,
+    evalScript: evalScript, enqueue: enqueue, render: render, toast: toast, addInfo: addInfo, copyText: copyText,
+    showTab: showTab, pref: pref, dur: dur, ago: ago, pollDocument: pollDocument,
+  };
+
+  var fastPoll = 0;
   setInterval(function () {
     readClients();
     heartbeat();
     render();
+    emit("tick");
   }, HEARTBEAT_MS);
-  setInterval(pollDocument, 3000);
+  /* the document (and selection, for comments) is polled every 3 s, every second on the Comments tab */
+  setInterval(function () {
+    fastPoll++;
+    if (state.tab === "comments" || fastPoll % 3 === 0) pollDocument();
+  }, 1000);
 
-  readClients();
-  if (getAuto()) start();
-  else { heartbeat(); render(); }
-  pollDocument();
+  /* other scripts (studio, agent, comments) register their listeners first, then we start */
+  function boot() {
+    readClients();
+    if (pref("autostart") !== "0") start();
+    else { heartbeat(); render(); }
+    pollDocument();
+    var t = pref("tab");
+    if (t === "agent" || t === "comments") showTab(t);
+    emit("ready");
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+  else setTimeout(boot, 0);
 })();
