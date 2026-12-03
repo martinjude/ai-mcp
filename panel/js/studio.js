@@ -252,14 +252,20 @@
         for (var i = 0; i < json.skills.length; i++) {
           (function (s) {
             var row = document.createElement("label");
-            row.className = "skill";
+            row.className = "skill" + (s.enabled ? "" : " off");
             var cb = document.createElement("input");
             cb.type = "checkbox";
             cb.checked = s.enabled;
             cb.disabled = !json.project;
+            /* inactive skills are greyed with an OFF tag */
+            function mark() {
+              row.classList.toggle("off", !cb.checked);
+              row.querySelector(".src").textContent = cb.checked ? s.source : "off";
+            }
             cb.addEventListener("change", function () {
+              mark();
               X.cli(["skills", cb.checked ? "enable" : "disable", s.name, "--json"].concat(docArgs()), function (e2, o2, j2) {
-                if (!j2) { X.toast("Couldn't change the skill: " + (e2 ? e2.message : o2), true); cb.checked = !cb.checked; }
+                if (!j2) { X.toast("Couldn't change the skill: " + (e2 ? e2.message : o2), true); cb.checked = !cb.checked; mark(); }
                 else refreshInfo();
               });
             });
@@ -271,12 +277,13 @@
             if (s.file) { txt.title = "Click the name to edit " + s.file; txt.querySelector("b").addEventListener("click", function (e) { e.preventDefault(); X.openPath(s.file); }); }
             row.appendChild(cb);
             row.appendChild(txt);
+            mark();
             body.appendChild(row);
           })(json.skills[i]);
         }
         var add = document.createElement("div");
         add.className = "row";
-        add.innerHTML = '<input type="text" id="new-skill" class="grow" placeholder="New skill name, e.g. risograph-print"><button type="button" id="new-skill-btn">＋ New skill</button>';
+        add.innerHTML = '<input type="text" id="new-skill" class="grow" placeholder="New skill name, e.g. risograph-print"><button type="button" id="new-skill-btn">+ New skill</button>';
         body.appendChild(add);
         var folder = document.createElement("button");
         folder.className = "link";

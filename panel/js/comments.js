@@ -11,6 +11,7 @@
   var $ = X.$, state = X.state, fs = X.fs, path = X.path;
 
   var filter = "open", data = null, lastMtime = 0, lastFile = null, busy = false, replyOpen = null;
+  var known = null; /* "file|n,n,n" of the comments seen so far, to notice new pins */
 
   /* Same rule as src/comments-store.ts storeLocation(). */
   function store() {
@@ -64,9 +65,19 @@
     var ul = $("comments");
     ul.innerHTML = "";
     var list = data ? data.comments : [];
-    var open = 0;
-    for (var i = 0; i < list.length; i++) if (list[i].status === "open") open++;
-    $("comments-count").textContent = open ? String(open) : "";
+    var open = 0, ns = [];
+    for (var i = 0; i < list.length; i++) { if (list[i].status === "open") open++; ns.push(list[i].n); }
+    var count = $("comments-count");
+    count.textContent = open ? String(open) : "";
+    /* a new pin landed (from the panel or the agent): Bit glances at the tab and the count pops */
+    var max = ns.length ? Math.max.apply(null, ns) : 0;
+    if (known && known.file === lastFile && max > known.max) {
+      count.classList.remove("pop");
+      void count.offsetWidth;
+      count.classList.add("pop");
+      X.emit("commentAdded", { n: max });
+    }
+    known = { file: lastFile, max: max };
     $("pins-visible").checked = !data || data.pinsVisible !== false;
     $("comments-send").disabled = !open;
     var shown = list.filter(function (c) { return filter === "all" || c.status === filter; });
@@ -83,7 +94,9 @@
       '<div class="comment-text"></div><ul class="replies"></ul>' +
       '<div class="comment-actions"><button data-a="reply" type="button">Reply</button><button data-a="status" type="button"></button><button data-a="delete" type="button">Delete</button></div>' +
       "</div>";
-    li.querySelector(".pin").textContent = c.n;
+    var pin = li.querySelector(".pin");
+    if (c.status === "open") { pin.textContent = c.n; pin.classList.add("unread"); }
+    else { pin.classList.add("done"); pin.title = "#" + c.n + " resolved"; }
     li.querySelector(".on").textContent = "on " + (c.label || (c.item ? c.item.name || c.item.type : "artboard")) + " · " + (c.artboard ? c.artboard.name : "");
     li.querySelector(".when").textContent = when(c.updated || c.created);
     li.querySelector(".comment-text").textContent = c.text;

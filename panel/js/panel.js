@@ -7,7 +7,8 @@
  * the engine ships with the MCP server and is hot-loaded.
  *
  * This file also exposes window.ILMCP, used by studio.js, agent.js and comments.js: shared state,
- * the server CLI (run with the user's Node from install.json), events, tabs and the mascot.
+ * the server CLI (run with the user's Node from install.json), events and tabs. mascot.js draws Bit from
+ * the "mood" events render() emits.
  */
 (function () {
   "use strict";
@@ -51,6 +52,7 @@
     tab: "studio",
     pty: null,
     mascot: null,
+    flash: null,
   };
 
   var listeners = {};
@@ -112,13 +114,12 @@
     });
   }
 
+  /* The panel keeps its own palette (panel.css); Illustrator's UI brightness only picks dark or light. */
   function applyTheme(skin) {
     if (!skin || !skin.panelBackgroundColor) return;
     var c = skin.panelBackgroundColor.color;
-    var root = document.documentElement;
-    root.style.setProperty("--bg", "rgb(" + Math.round(c.red) + "," + Math.round(c.green) + "," + Math.round(c.blue) + ")");
     var lum = (0.299 * c.red + 0.587 * c.green + 0.114 * c.blue) / 255;
-    root.classList.toggle("light", lum > 0.55);
+    document.documentElement.classList.toggle("light", lum > 0.55);
   }
 
   /* Let the panel keep keys Illustrator would otherwise take (Tab, arrows, Esc, Delete, Ctrl-keys) while it has focus. */
@@ -474,7 +475,10 @@
     return names;
   }
 
-  /* What the mascot does, and the bold activity line under the title. */
+  /*
+   * What Bit does (m), the activity line under the title (text, cls) and the workbar under the header (bar):
+   * think, plan, inspect, edit, alert, done, error, idle (agent connected) or "" (hidden).
+   */
   function activityView() {
     var now = Date.now(), i, s, sess = null, waiting = null, planning = null, done = null;
     for (i = 0; i < state.sessions.length; i++) {
@@ -490,16 +494,27 @@
       if (lc && (!lastCall || lc.time > lastCall.time)) lastCall = lc;
     }
     if (!state.running) return { m: "off", text: "", bar: "" };
-    if (state.error) return { m: "oops", text: "Something's wrong (see below)", cls: "alert", bar: "" };
+    if (state.error) return { m: "oops", text: "Something's wrong (see below)", cls: "alert", bar: "error" };
     if (waiting) return { m: "alert", text: "Needs you: " + (waiting.message || "answer in the Agent tab"), cls: "alert", bar: "alert" };
-    if (state.lastError && now - state.lastError < 4000) return { m: "oops", text: "Oops, a command failed (the agent will retry)", cls: "alert", bar: planning || sess ? "on" : "" };
-    if (state.busy && state.busy.command !== "__internal") return { m: state.busy.kind === "inspect" ? "look" : "draw", text: state.busy.label + "…", bar: planning ? "plan" : "on" };
-    if (state.lastDone && now - state.lastDone.time < 1500) return { m: state.lastDone.kind === "inspect" ? "look" : "draw", text: (state.lastDone.label || "") + "…", bar: planning ? "plan" : "on" };
+    if (state.lastError && now - state.lastError < 4000) return { m: "oops", text: "Oops, a command failed (the agent will retry)", cls: "alert", bar: "error" };
+    var job = state.busy && state.busy.command !== "__internal" ? { kind: state.busy.kind, label: state.busy.label }
+      : state.lastDone && now - state.lastDone.time < 1500 ? state.lastDone : null;
+    if (job) {
+      var inspect = job.kind === "inspect";
+      return { m: inspect ? "look" : "draw", text: (job.label || "") + "…", bar: inspect ? "inspect" : "edit" };
+    }
     if (planning) return { m: "plan", text: "Planning… " + dur(now - (planning.turnStartedAt || planning.since)), cls: "plan", bar: "plan" };
-    if (sess) return { m: "think", text: "Thinking… " + dur(now - (sess.turnStartedAt || sess.since)), bar: "on" };
-    if (done) return { m: "happy", text: "Done! Your turn.", cls: "done", bar: "" };
+    if (sess) return { m: "think", text: "Thinking… " + dur(now - (sess.turnStartedAt || sess.since)), bar: "think" };
+    if (done) return { m: "happy", text: "Done! Your turn.", cls: "done", bar: "done" };
     if (!clientNames().length && !state.pty) return { m: "sleep", text: "", bar: "" };
-    return { m: "idle", text: "", bar: "" };
+    return { m: "idle", text: "", bar: "idle" };
+  }
+
+  /* A short message in the status card's activity line (Bit's target lock flashes TARGET ACQUIRED). */
+  function flashStatus(text, ms) {
+    state.flash = text ? { text: String(text), until: Date.now() + (ms || 1200) } : null;
+    render();
+    if (text) setTimeout(render, (ms || 1200) + 20);
   }
 
   function render() {
@@ -511,14 +526,20 @@
     else show("wait", "Ready", (state.document ? state.document + " · " : "") + "start an agent in the Agent tab.");
 
     var av = activityView();
+    var flash = state.flash && state.flash.until > Date.now() ? state.flash : null;
+    if (!flash) state.flash = null;
     var act = $("activity");
-    act.textContent = av.text;
-    act.title = av.text;
-    act.className = "activity" + (av.cls ? " " + av.cls : "");
-    $("workbar").className = "workbar" + (av.bar ? " " + av.bar : "");
+    var text = flash ? flash.text : av.text;
+    if (act.textContent !== text) { act.textContent = text; act.title = text; }
+    act.className = "activity" + (flash ? " flash" : av.cls ? " " + av.cls : "");
+    $("status-card").classList.toggle("flash", !!flash);
+    /* restarting the class would restart the animation: only touch it when the state changes */
+    var bar = "workbar" + (av.bar ? " " + av.bar : "");
+    if ($("workbar").className !== bar) $("workbar").className = bar;
     if (state.mascot !== av.m) {
+      var prev = state.mascot;
       state.mascot = av.m;
-      $("mascot").className = "mascot m-" + av.m;
+      emit("mood", { m: av.m, prev: prev });
     }
 
     $("toggle").textContent = state.running ? "Stop" : "Start";
@@ -636,7 +657,11 @@
   $("autostart").addEventListener("change", function (e) { pref("autostart", e.target.checked ? "1" : "0"); });
   $("animate").checked = pref("animate") !== "0";
   document.body.classList.toggle("no-anim", !$("animate").checked);
-  $("animate").addEventListener("change", function (e) { pref("animate", e.target.checked ? "1" : "0"); document.body.classList.toggle("no-anim", !e.target.checked); });
+  $("animate").addEventListener("change", function (e) {
+    pref("animate", e.target.checked ? "1" : "0");
+    document.body.classList.toggle("no-anim", !e.target.checked);
+    emit("animate", e.target.checked);
+  });
   $("copy").addEventListener("click", function () {
     var cmd = setupCommand();
     addInfo(copyText(cmd) ? "Copied: " + cmd : "Run in a terminal: " + cmd);
@@ -671,7 +696,8 @@
     ROOT: ROOT, panelDir: panelDir, $: $,
     on: on, emit: emit, cli: cli, serverInfo: serverInfo, childEnv: childEnv, openPath: openPath,
     evalScript: evalScript, enqueue: enqueue, render: render, toast: toast, addInfo: addInfo, copyText: copyText,
-    showTab: showTab, pref: pref, dur: dur, ago: ago, pollDocument: pollDocument,
+    showTab: showTab, pref: pref, dur: dur, ago: ago, pollDocument: pollDocument, flashStatus: flashStatus,
+    animate: function () { return $("animate").checked; },
   };
 
   var fastPoll = 0;

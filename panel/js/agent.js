@@ -20,18 +20,28 @@
   var term = null, fit = null, child = null, alive = false, lastAgent = null, buf = "";
 
   var CHIPS = [
-    ["💬 Do the comments", "Work through the open Illustrator comments (list_comments): look at each target, make the change, then resolve it with a one-line summary."],
-    ["👀 Critique", "Look at the active artboard (capture_view) and give me a short critique: hierarchy, spacing, typography, color. Don't change anything yet."],
-    ["🎬 Prep for After Effects", "Prepare this document for After Effects with the ae-handoff skill. Plan first: show me the layer structure you propose before changing anything."],
-    ["🧠 Learn my style", "Ask me a few quick questions about my taste, go-to fonts, palettes and working habits, then save the answers to my artist profile (project_memory update_profile)."],
-    ["📝 Fill the brief", "Ask me what this project is (type of work, formats, style, palette, typography, references), then save it with project_memory set_brief."],
+    /* [emoji, label, prompt] */
+    ["💬", "Do the comments", "Work through the open Illustrator comments (list_comments): look at each target, make the change, then resolve it with a one-line summary."],
+    ["👀", "Critique", "Look at the active artboard (capture_view) and give me a short critique: hierarchy, spacing, typography, color. Don't change anything yet."],
+    ["🎬", "Prep for After Effects", "Prepare this document for After Effects with the ae-handoff skill. Plan first: show me the layer structure you propose before changing anything."],
+    ["🧠", "Learn my style", "Ask me a few quick questions about my taste, go-to fonts, palettes and working habits, then save the answers to my artist profile (project_memory update_profile)."],
+    ["📝", "Fill the brief", "Ask me what this project is (type of work, formats, style, palette, typography, references), then save it with project_memory set_brief."],
   ];
 
+  var FONT = "'Geist Mono', Menlo, 'SF Mono', Monaco, Consolas, monospace";
+
+  /* Colors come from the panel's CSS tokens, so the terminal follows the dark and light themes. */
   function theme() {
+    var css = getComputedStyle(document.documentElement);
+    var v = function (name) { return css.getPropertyValue(name).trim(); };
     var light = document.documentElement.classList.contains("light");
-    return light
-      ? { background: "#fbfbfb", foreground: "#1f1f1f", cursor: "#ff6a00", selectionBackground: "rgba(255,122,0,0.25)", black: "#1f1f1f", brightBlack: "#6b6b6b" }
-      : { background: "#1b1b1b", foreground: "#e6e6e6", cursor: "#ff7a00", selectionBackground: "rgba(255,122,0,0.35)" };
+    var t = {
+      background: v("--term"), foreground: v("--fg"), cursor: v("--fg"), cursorAccent: v("--term"),
+      selectionBackground: light ? "rgba(229,37,27,0.18)" : "rgba(255,59,48,0.3)",
+      brightBlack: light ? "#8a8a8a" : "#5f5f5f",
+    };
+    if (light) t.black = v("--fg");
+    return t;
   }
 
   function overlay(title, sub, showStart) {
@@ -44,9 +54,9 @@
   function ensureTerm() {
     if (term || !Terminal) return !!term;
     term = new Terminal({
-      fontFamily: "Menlo, 'SF Mono', Monaco, Consolas, monospace",
+      fontFamily: FONT,
       fontSize: 11,
-      lineHeight: 1.1,
+      lineHeight: 1.2,
       cursorBlink: true,
       scrollback: 5000,
       macOptionIsMeta: true,
@@ -68,6 +78,14 @@
       return true;
     });
     if (window.ResizeObserver) new ResizeObserver(function () { refit(); }).observe($("term"));
+    /* xterm measures the cell size once: measure again when Geist Mono has loaded */
+    if (document.fonts && document.fonts.load) {
+      document.fonts.load("11px 'Geist Mono'").then(function () {
+        term.options.fontFamily = "Menlo";
+        term.options.fontFamily = FONT;
+        refit();
+      }, function () { /* keep the fallback */ });
+    }
     X.on("theme", function () { term.options.theme = theme(); });
     return true;
   }
@@ -208,9 +226,13 @@
       var btn = document.createElement("button");
       btn.className = "chip";
       btn.type = "button";
-      btn.textContent = chip[0];
-      btn.title = chip[1];
-      btn.addEventListener("click", function () { say(chip[1]); });
+      var emo = document.createElement("span");
+      emo.className = "emo";
+      emo.textContent = chip[0];
+      btn.appendChild(emo);
+      btn.appendChild(document.createTextNode(chip[1]));
+      btn.title = chip[2];
+      btn.addEventListener("click", function () { say(chip[2]); });
       $("chips").appendChild(btn);
     })(CHIPS[c]);
   }

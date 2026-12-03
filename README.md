@@ -43,10 +43,13 @@ captures skip). Reply, resolve, delete, click to zoom to it, toggle the pins. **
 work through them: it reads them with `list_comments`, makes the changes and resolves each one with a summary.
 Pins follow their items when they move.
 
-**Nib**, the mascot, shows what the agent is doing: sleeping (no agent), thinking, **planning** (plan mode),
-looking (inspect calls), drawing (edits), waiting for you (a permission prompt or question; the Agent tab
-badge flashes), celebrating when a turn is done, and sweating on errors. A shimmer bar under the header
-runs while it works (violet while planning). Turn animations off in Studio ▸ Connection.
+**Bit**, the 8-bit robo-skull mascot, shows what the agent is doing: sleeping (no agent), thinking (HUD scan),
+**planning** (plan mode, checks off a list), looking (inspect calls, target reticle), shredding its guitar
+(edits), waiting for you (a permission prompt or question; the Agent tab badge flashes), rock horns when a
+turn is done, and glitching on errors. Its eyes follow your cursor; hover, click, pet or drag it, and try
+typing `rock` or `a7x` with the panel focused. The line under the header says what the agent is doing (red
+while thinking, white while planning, cyan while inspecting, amber while editing, green when done). Turn
+animations off in Studio ▸ Connection.
 
 ## Memory: what the agent knows
 
